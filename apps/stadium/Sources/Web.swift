@@ -35,6 +35,7 @@ final class WebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
         webView.isOpaque = false
         webView.backgroundColor = bg
         webView.scrollView.backgroundColor = bg
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.navigationDelegate = self
         webView.uiDelegate = self
     }
@@ -63,6 +64,10 @@ final class WebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
         } else {
             startIsolation()
         }
+    }
+
+    func retry() {
+        playMatch(currentURL)
     }
 
     private func startIsolation() {
@@ -152,6 +157,7 @@ final class WebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
       v.style.setProperty('width','100%','important');
       v.style.setProperty('height','100%','important');
       v.style.setProperty('object-fit','contain','important');
+      try { window.scrollTo(0, 0); var pr = v.play(); if (pr && pr.catch) pr.catch(function(){}); } catch(e) {}
       window.__iso = true;
       return 'ok';
     })()
@@ -231,21 +237,44 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
 
         for ch in Channel.scrapable {
             await load(ch.path)
-            var items: [Match] = []
+            var acc: [String: Match] = [:]
+            var ids: [String] = []
             var last: Parsed?
-            for _ in 0..<4 {
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
-                _ = try? await webView.evaluateJavaScript("window.scrollTo(0, document.body.scrollHeight / 2)")
+            var stagnant = 0
+            var iters = 0
+
+            for i in 0..<16 {
+                iters = i + 1
+                try? await Task.sleep(nanoseconds: i == 0 ? 2_500_000_000 : 1_200_000_000)
+                var added = 0
                 if let json = (try? await webView.evaluateJavaScript(Scraper.extractJS)) as? String,
                    let p = Scraper.parse(json) {
                     last = p
-                    items = p.items
-                    if !items.isEmpty { break }
+                    for m in p.items {
+                        if let old = acc[m.id] {
+                            if old.image == nil && m.image != nil {
+                                var n = m
+                                n.order = old.order
+                                acc[m.id] = n
+                            }
+                        } else {
+                            var n = m
+                            n.order = ids.count
+                            acc[m.id] = n
+                            ids.append(m.id)
+                            added += 1
+                        }
+                    }
                 }
+                if added == 0 { stagnant += 1 } else { stagnant = 0 }
+                if stagnant >= (ids.isEmpty ? 4 : 2) { break }
+                _ = try? await webView.evaluateJavaScript(Scraper.scrollJS)
             }
+
+            let items = ids.compactMap { acc[$0] }
             let nLive = items.filter { $0.isLive }.count
             let nTV = items.filter { $0.hasTV }.count
-            rep += "\n== \(ch.path) : \(items.count) matchs, live=\(nLive), tv=\(nTV) (page: \(last?.href ?? "?"))\n"
+            rep += "\n== \(ch.path) : \(items.count) matchs, live=\(nLive), tv=\(nTV), scrolls=\(iters) (page: \(last?.href ?? "?"))\n"
             if items.isEmpty, let l = last { rep += "Texte de la page:\n\(l.text)\n" }
             if let l = last {
                 for raw in l.raw.prefix(5) { rep += "ex: \(raw)\n" }
@@ -256,6 +285,21 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
         }
         report = rep
     }
+
+    static let scrollJS = #"""
+    (function(){
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      var els = document.querySelectorAll('*');
+      for (var i = 0; i < els.length; i++) {
+        var e = els[i];
+        if (e.scrollHeight > e.clientHeight + 200) {
+          var oy = getComputedStyle(e).overflowY;
+          if (oy === 'auto' || oy === 'scroll') e.scrollTop = e.scrollHeight;
+        }
+      }
+      return 'ok';
+    })()
+    """#
 
     // MARK: JS
 
@@ -331,10 +375,11 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
           if (sig.indexOf(s) < 0 && sig.length < 6) sig.push(s);
           if (TVRE.test(s)) tv = true;
         }
-        out.push({url: url, lines: lines.slice(0, 16), img: img, tv: tv, sig: sig});
+        var lv = !!card.querySelector('[class*="live" i], [class*="inplay" i], [class*="in-play" i]');
+        out.push({url: url, lines: lines.slice(0, 16), img: img, tv: tv, sig: sig, lv: lv});
       });
       return JSON.stringify({
-        items: out.slice(0, 60),
+        items: out.slice(0, 400),
         text: (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 600),
         href: location.href
       });
@@ -365,7 +410,7 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
             }
             let l = (d["lines"] as? [String] ?? []).joined(separator: " | ")
             let sig = (d["sig"] as? [String] ?? []).joined(separator: " ; ")
-            raws.append("tv=\(d["tv"] as? Bool ?? false) | \(l) || icones: \(sig)")
+            raws.append("tv=\(d["tv"] as? Bool ?? false) lv=\(d["lv"] as? Bool ?? false) | \(l) || icones: \(sig)")
         }
         return Parsed(items: items,
                       text: obj["text"] as? String ?? "",
@@ -396,7 +441,9 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
             }
         }
         let periodLine = lines.first { matches($0, #"(?i)^(mt|mi-temps|prolongation|tirs au but|q[1-4]|[1-5](er|e|ème) set|set \d|temps mort)\b"#) }
-        let live = !minute.isEmpty || periodLine != nil || lines.contains("LIVE")
+        let timeLine = lines.first(where: { matches($0, #"\d{1,2}:\d{2}"#) })
+        let textLive = !minute.isEmpty || periodLine != nil || lines.contains("LIVE")
+        let live = textLive || ((d["lv"] as? Bool ?? false) && timeLine == nil)
         if minute.isEmpty, let p = periodLine { minute = String(p.prefix(8)) }
 
         // Score : "a" "-" "b" sur trois lignes
@@ -408,7 +455,7 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
 
         // Heure de début (matchs à venir)
         var time = ""
-        if !live, let l = lines.first(where: { matches($0, #"\d{1,2}:\d{2}"#) }),
+        if !live, let l = timeLine,
            let r = l.range(of: #"\d{1,2}:\d{2}"#, options: .regularExpression) {
             let t = String(l[r])
             let low = l.lowercased()

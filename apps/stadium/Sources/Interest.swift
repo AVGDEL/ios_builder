@@ -29,3 +29,14 @@ extension Match {
         return s
     }
 }
+
+extension Match {
+    var sportEmoji: String {
+        let u = id.lowercased()
+        if u.contains("foot") { return "\u{26BD}" }
+        if u.contains("tennis") { return "\u{1F3BE}" }
+        if u.contains("basket") { return "\u{1F3C0}" }
+        if u.contains("rugby") { return "\u{1F3C9}" }
+        return "\u{1F3C5}"
+    }
+}

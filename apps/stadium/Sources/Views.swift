@@ -130,13 +130,8 @@ struct HomeView: View {
                     }
 
                     if !live.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("🔴  En direct · \(live.count)")
-                                .font(.system(size: 20, weight: .bold, design: .rounded)).foregroundColor(.white)
-                            ForEach(live) { m in
-                                Button { play(m) } label: { LiveRow(match: m) }.buttonStyle(.plain)
-                            }
-                        }
+                        RailView(title: "🔴  En direct · \(live.count)", colors: Channel.live.colors,
+                                 matches: live, play: play, compact: true)
                     } else if hasAny {
                         Text("Aucun match Betclic TV en direct pour l'instant.")
                             .font(.system(size: 13)).foregroundColor(.white.opacity(0.5))
@@ -271,6 +266,7 @@ struct RailView: View {
     let colors: [Color]
     let matches: [Match]
     let play: (Match) -> Void
+    var compact: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -280,8 +276,9 @@ struct RailView: View {
                     ForEach(matches) { m in
                         Button { play(m) } label: {
                             Poster(match: m, colors: colors)
-                                .frame(width: 250, height: 150)
+                                .frame(width: compact ? 210 : 250, height: compact ? 124 : 150)
                                 .overlay(alignment: .topLeading) { Badges(match: m).padding(12) }
+                                .overlay(alignment: .topTrailing) { if compact { Text(m.sportEmoji).font(.system(size: 18)).padding(10) } }
                                 .overlay(alignment: .bottomLeading) {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(m.title).font(.system(size: 16, weight: .heavy, design: .rounded))
@@ -336,39 +333,75 @@ struct LiveRow: View {
     }
 }
 
-// MARK: - Page du match
+// MARK: - Lecteur plein écran (paysage)
+
+enum Orientation {
+    static func set(_ mask: UIInterfaceOrientationMask) {
+        guard let scene = UIApplication.shared.connectedScenes.first(where: { $0 is UIWindowScene }) as? UIWindowScene else { return }
+        scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask), errorHandler: { _ in })
+    }
+}
 
 struct PlayerScreen: View {
     @ObservedObject var model: WebModel
     let match: Match
     let close: () -> Void
+    @State private var showSite = false
+
+    var ready: Bool { model.isolated || showSite }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Button(action: close) {
-                    Image(systemName: "xmark").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
-                        .frame(width: 38, height: 38).background(Circle().fill(Color.white.opacity(0.15)))
-                }
-                Text(match.title).font(.system(size: 14, weight: .bold, design: .rounded))
-                    .foregroundColor(.white).lineLimit(1)
-                Spacer()
-                if model.searching && !model.isolated {
-                    ProgressView().scaleEffect(0.8).tint(.white)
-                }
-                Button { model.toggleIsolation() } label: {
-                    Text(model.isolated ? "Voir la page" : "Lecteur seul")
-                        .font(.system(size: 13, weight: .bold)).foregroundColor(.black)
-                        .padding(.horizontal, 12).padding(.vertical, 8).background(Capsule().fill(Color.white))
-                }
-            }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(Color.black)
+        ZStack {
+            Color.black.ignoresSafeArea()
 
             WebContainer(webView: model.webView)
+                .ignoresSafeArea()
+                .opacity(ready ? 1 : 0)
+                .allowsHitTesting(ready)
+
+            if !ready {
+                if model.searching {
+                    VStack(spacing: 12) {
+                        ProgressView().tint(.white)
+                        Text(match.title).font(.system(size: 16, weight: .bold, design: .rounded)).foregroundColor(.white)
+                        Text("Chargement du match…").font(.system(size: 13)).foregroundColor(.white.opacity(0.6))
+                    }
+                } else {
+                    VStack(spacing: 14) {
+                        Text("📡").font(.system(size: 36))
+                        Text("Le lecteur n'a pas démarré")
+                            .font(.system(size: 16, weight: .bold, design: .rounded)).foregroundColor(.white)
+                        HStack(spacing: 12) {
+                            Button("Réessayer") { model.retry() }
+                                .font(.system(size: 14, weight: .bold)).foregroundColor(.black)
+                                .padding(.horizontal, 16).padding(.vertical, 9).background(Capsule().fill(Color.white))
+                            Button("Page Betclic") { showSite = true }
+                                .font(.system(size: 14, weight: .bold)).foregroundColor(.white)
+                                .padding(.horizontal, 16).padding(.vertical, 9)
+                                .background(Capsule().fill(Color.white.opacity(0.2)))
+                        }
+                    }
+                }
+            }
+
+            VStack {
+                HStack {
+                    Button(action: close) {
+                        Image(systemName: "xmark").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                            .frame(width: 38, height: 38).background(Circle().fill(Color.black.opacity(0.55)))
+                    }
+                    Spacer()
+                }
+                Spacer()
+            }
+            .padding(14)
         }
-        .background(Color.black.ignoresSafeArea())
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
         .preferredColorScheme(.dark)
+        .onAppear { Orientation.set(.landscape) }
+        .onDisappear { Orientation.set(.portrait) }
     }
 }
 
