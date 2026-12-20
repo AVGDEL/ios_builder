@@ -11,14 +11,15 @@ struct WebContainer: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
-// MARK: - Vue web visible (connexion + lecteur du match)
-
-enum PlayerState { case idle, loading, ready, noVideo }
+// MARK: - Vue web visible (connexion + page du match)
 
 final class WebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
-    @Published var playerState: PlayerState = .idle
+    @Published var isolated = false
+    @Published var searching = false
+    @Published var log = ""
     private var isoTimer: Timer?
+    private var currentURL = ""
 
     override init() {
         let cfg = WKWebViewConfiguration()
@@ -44,22 +45,43 @@ final class WebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
         webView.load(URLRequest(url: url))
     }
 
+    // Ouvre la page du match, puis cherche le lecteur en arrière-plan.
     func playMatch(_ url: String) {
-        playerState = .loading
+        currentURL = url
+        isolated = false
+        log = ""
         load(url)
+        startIsolation()
+    }
+
+    func toggleIsolation() {
+        if isolated {
+            isolated = false
+            searching = false
+            isoTimer?.invalidate()
+            load(currentURL)
+        } else {
+            startIsolation()
+        }
+    }
+
+    private func startIsolation() {
         isoTimer?.invalidate()
+        searching = true
         var tries = 0
         isoTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
             guard let self = self else { t.invalidate(); return }
             tries += 1
             self.webView.evaluateJavaScript(WebModel.isolateJS) { res, _ in
-                let r = res as? String
+                let r = (res as? String) ?? "erreur js"
+                if self.log.count < 1500 { self.log += "t=\(tries) \(r)\n" }
                 if r == "ok" || r == "done" {
                     t.invalidate()
-                    self.playerState = .ready
-                } else if tries >= 25 {
+                    self.searching = false
+                    self.isolated = true
+                } else if tries >= 30 {
                     t.invalidate()
-                    self.playerState = .noVideo
+                    self.searching = false
                 }
             }
         }
@@ -67,7 +89,8 @@ final class WebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
 
     func stop() {
         isoTimer?.invalidate()
-        playerState = .idle
+        searching = false
+        isolated = false
         webView.loadHTMLString("", baseURL: nil)
     }
 
@@ -77,25 +100,45 @@ final class WebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDele
         return nil
     }
 
-    // Isole le lecteur vidéo : cache tout le reste de la page.
+    // Isole le lecteur vidéo (y compris dans les shadow DOM) : cache tout le reste.
     static let isolateJS = #"""
     (function(){
       if (window.__iso) return 'done';
-      var v = document.querySelector('video');
-      if (!v) return 'none';
+      function deepFind(root, sel, out) {
+        try { root.querySelectorAll(sel).forEach(function(e){ out.push(e); }); } catch(e) {}
+        var all = root.querySelectorAll('*');
+        for (var i = 0; i < all.length; i++) { if (all[i].shadowRoot) deepFind(all[i].shadowRoot, sel, out); }
+        return out;
+      }
+      function up(n) {
+        return (n.parentNode instanceof ShadowRoot) ? n.parentNode.host : n.parentElement;
+      }
+      var vids = deepFind(document, 'video', []);
+      var v = null;
+      for (var i = 0; i < vids.length; i++) {
+        var rr = vids[i].getBoundingClientRect();
+        if (rr.width > 100 && rr.height > 60) { v = vids[i]; break; }
+      }
+      if (!v) {
+        return 'none: videos=' + vids.length + ' iframes=' + document.querySelectorAll('iframe').length + ' path=' + location.pathname;
+      }
       var r = v.getBoundingClientRect();
-      if (r.width < 50) return 'none';
       var c = v;
-      while (c.parentElement && c.parentElement !== document.body) {
-        var p = c.parentElement, pr = p.getBoundingClientRect();
+      for (var k = 0; k < 8; k++) {
+        var p = up(c);
+        if (!p || p === document.body) break;
+        var pr = p.getBoundingClientRect();
         if (pr.width <= r.width * 1.08 && pr.height <= r.height * 1.5) { c = p; } else { break; }
       }
       var n = c;
-      while (n && n !== document.body && n.parentElement) {
-        Array.prototype.slice.call(n.parentElement.children).forEach(function(s){
-          if (s !== n && ['SCRIPT','STYLE','LINK'].indexOf(s.tagName) < 0) s.style.setProperty('display','none','important');
-        });
-        n = n.parentElement;
+      while (n && n !== document.body) {
+        var par = n.parentNode;
+        if (par && par.children) {
+          Array.prototype.slice.call(par.children).forEach(function(s){
+            if (s !== n && ['SCRIPT','STYLE','LINK'].indexOf(s.tagName) < 0) s.style.setProperty('display','none','important');
+          });
+        }
+        n = up(n);
       }
       document.documentElement.style.setProperty('background','#000','important');
       document.body.style.setProperty('background','#000','important');
@@ -124,6 +167,8 @@ struct Match: Identifiable {
     let time: String
     let comp: String
     let isLive: Bool
+    let minute: String
+    let score: String
     let hasTV: Bool
     let image: URL?
     var title: String { away.isEmpty ? home : "\(home) – \(away)" }
@@ -197,13 +242,12 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
                     if !items.isEmpty { break }
                 }
             }
-            rep += "\n== \(ch.path) : \(items.count) matchs (page: \(last?.href ?? "?"))\n"
-            if items.isEmpty, let l = last {
-                rep += "Texte de la page:\n\(l.text)\n"
-            }
+            let nLive = items.filter { $0.isLive }.count
+            let nTV = items.filter { $0.hasTV }.count
+            rep += "\n== \(ch.path) : \(items.count) matchs, live=\(nLive), tv=\(nTV) (page: \(last?.href ?? "?"))\n"
+            if items.isEmpty, let l = last { rep += "Texte de la page:\n\(l.text)\n" }
             if let l = last {
-                for raw in l.raw.prefix(3) { rep += "ex: \(raw)\n" }
-                if !l.calls.isEmpty { rep += "Appels JSON:\n" + l.calls.joined(separator: "\n") + "\n" }
+                for raw in l.raw.prefix(5) { rep += "ex: \(raw)\n" }
             }
             newRails.append(Rail(channel: ch, matches: items))
             rails = newRails
@@ -217,55 +261,80 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
     static let hookJS = #"""
     (function(){
       window.__calls = [];
-      var of = window.fetch;
-      if (of) {
-        window.fetch = function(){
-          var a = arguments;
-          var u = (a[0] && a[0].url) || a[0];
-          return of.apply(this, a).then(function(r){
-            try { if ((r.headers.get('content-type') || '').indexOf('json') >= 0) window.__calls.push(String(u).slice(0, 220)); } catch(e) {}
-            return r;
-          });
-        };
-      }
-      var oo = XMLHttpRequest.prototype.open;
-      XMLHttpRequest.prototype.open = function(m, u){
-        var x = this;
-        x.addEventListener('load', function(){
-          try { if ((x.getResponseHeader('content-type') || '').indexOf('json') >= 0) window.__calls.push(String(u).slice(0, 220)); } catch(e) {}
-        });
-        return oo.apply(this, arguments);
-      };
     })();
     """#
 
     static let extractJS = #"""
     (function(){
+      var TVRE = /(^|[^a-z])(tv|stream|streaming|video|play)([^a-z]|$)/i;
+      function isMatchHref(h) { return /-m\d+/.test(h || ''); }
+      function cardOf(a) {
+        var c = a;
+        for (var i = 0; i < 5 && c.parentElement; i++) {
+          var p = c.parentElement, s = {}, n = 0;
+          p.querySelectorAll('a[href]').forEach(function(x){
+            var h = x.getAttribute('href') || '';
+            if (isMatchHref(h) && !s[h]) { s[h] = 1; n++; }
+          });
+          if (n > 1) break;
+          c = p;
+        }
+        return c;
+      }
+      function attrs(e) {
+        var parts = [e.tagName, e.getAttribute('class'), e.getAttribute('aria-label'), e.getAttribute('title'),
+                     e.getAttribute('name'), e.getAttribute('data-icon'), e.getAttribute('data-qa'),
+                     e.getAttribute('data-testid'), e.getAttribute('alt'), e.getAttribute('src')];
+        var u = e.querySelector ? e.querySelector('use') : null;
+        if (u) parts.push(u.getAttribute('href') || u.getAttribute('xlink:href'));
+        return parts.filter(Boolean).join(' ');
+      }
+      function linesOf(el) {
+        return (el.innerText || '').split('\n').map(function(s){ return s.trim(); }).filter(Boolean);
+      }
       var out = [], seen = {};
       document.querySelectorAll('a[href]').forEach(function(a){
         var h = a.getAttribute('href') || '';
-        if (!/-m\d+/.test(h)) return;
+        if (!isMatchHref(h)) return;
         var url; try { url = new URL(h, location.origin).href; } catch(e) { return; }
         if (seen[url]) return; seen[url] = 1;
-        var lines = (a.innerText || '').split('\n').map(function(s){ return s.trim(); }).filter(Boolean);
+        var card = cardOf(a);
+        var lines = linesOf(a);
+        if (lines.length < 2) lines = linesOf(card);
+
         var img = '';
-        var im = a.querySelector('img');
-        if (im) img = im.currentSrc || im.src || im.getAttribute('data-src') || '';
+        var imgs = Array.prototype.slice.call(card.querySelectorAll('img'));
+        for (var i = 0; i < imgs.length; i++) {
+          if (imgs[i].getBoundingClientRect().width > 80) {
+            img = imgs[i].currentSrc || imgs[i].src || imgs[i].getAttribute('data-src') || '';
+            if (img) break;
+          }
+        }
         if (!img) {
           var els = [a].concat(Array.prototype.slice.call(a.querySelectorAll('*')));
-          for (var i = 0; i < els.length; i++) {
-            var b = getComputedStyle(els[i]).backgroundImage;
+          for (var j = 0; j < els.length; j++) {
+            var b = getComputedStyle(els[j]).backgroundImage;
             if (b && b.indexOf('url(') === 0) { img = b.slice(4, -1).replace(/["']/g, ''); break; }
           }
         }
         if (img) { try { img = new URL(img, location.href).href; } catch(e) {} }
         if (img.indexOf('data:') === 0) img = '';
-        out.push({url: url, lines: lines.slice(0, 14), img: img, tv: !!a.querySelector('svg')});
+
+        var tv = false, sig = [];
+        var cands = card.querySelectorAll('svg, img, [class*="icon" i], [class*="tv" i], [class*="stream" i], [class*="video" i]');
+        for (var k = 0; k < cands.length; k++) {
+          var e = cands[k];
+          var w = e.getBoundingClientRect().width;
+          if ((e.tagName === 'IMG' || e.tagName.toLowerCase() === 'svg') && w > 60) continue;
+          var s = attrs(e).slice(0, 70);
+          if (sig.indexOf(s) < 0 && sig.length < 6) sig.push(s);
+          if (TVRE.test(s)) tv = true;
+        }
+        out.push({url: url, lines: lines.slice(0, 16), img: img, tv: tv, sig: sig});
       });
       return JSON.stringify({
         items: out.slice(0, 60),
-        calls: (window.__calls || []).slice(-15),
-        text: (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 700),
+        text: (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 600),
         href: location.href
       });
     })()
@@ -275,7 +344,6 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
 
     struct Parsed {
         var items: [Match]
-        var calls: [String]
         var text: String
         var href: String
         var raw: [String]
@@ -287,12 +355,17 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
         let arr = obj["items"] as? [[String: Any]] ?? []
         var items: [Match] = []
         var raws: [String] = []
+        var seen = Set<String>()
         for d in arr {
-            if let m = makeMatch(d) { items.append(m) }
-            if let l = d["lines"] as? [String] { raws.append(l.joined(separator: " | ")) }
+            if let m = makeMatch(d), !seen.contains(m.id) {
+                seen.insert(m.id)
+                items.append(m)
+            }
+            let l = (d["lines"] as? [String] ?? []).joined(separator: " | ")
+            let sig = (d["sig"] as? [String] ?? []).joined(separator: " ; ")
+            raws.append("tv=\(d["tv"] as? Bool ?? false) | \(l) || icones: \(sig)")
         }
         return Parsed(items: items,
-                      calls: obj["calls"] as? [String] ?? [],
                       text: obj["text"] as? String ?? "",
                       href: obj["href"] as? String ?? "",
                       raw: raws)
@@ -311,24 +384,63 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
 
     static func makeMatch(_ d: [String: Any]) -> Match? {
         guard let url = d["url"] as? String, let lines = d["lines"] as? [String] else { return nil }
-        let time = lines.first { matches($0, #"^\d{1,2}[:h]\d{2}$"#) } ?? ""
-        let live = lines.contains { $0.lowercased() == "live" || $0.lowercased().contains("en direct") }
-            || lines.contains { matches($0, #"^\d+\s*[-–:]\s*\d+$"#) }
+        let tv = d["tv"] as? Bool ?? false
 
+        // Statut : minute (17'), mi-temps, quart-temps, set...
+        var minute = ""
+        for l in lines {
+            if let r = l.range(of: #"^\d{1,3}(\+\d{1,2})?'"#, options: .regularExpression) {
+                minute = String(l[r]); break
+            }
+        }
+        let periodLine = lines.first { matches($0, #"(?i)^(mt|mi-temps|prolongation|tirs au but|q[1-4]|[1-5](er|e|ème) set|set \d|temps mort)\b"#) }
+        let live = !minute.isEmpty || periodLine != nil || lines.contains("LIVE")
+        if minute.isEmpty, let p = periodLine { minute = String(p.prefix(8)) }
+
+        // Score : "a" "-" "b" sur trois lignes
+        var score = ""
+        if let i = lines.firstIndex(where: { $0 == "-" || $0 == "–" }), i > 0, i + 1 < lines.count,
+           matches(lines[i - 1], #"^\d{1,3}$"#), matches(lines[i + 1], #"^\d{1,3}$"#) {
+            score = "\(lines[i - 1]) - \(lines[i + 1])"
+        }
+
+        // Heure de début (matchs à venir)
+        var time = ""
+        if !live, let l = lines.first(where: { matches($0, #"\d{1,2}:\d{2}"#) }),
+           let r = l.range(of: #"\d{1,2}:\d{2}"#, options: .regularExpression) {
+            let t = String(l[r])
+            let low = l.lowercased()
+            time = low.hasPrefix("demain") ? "Demain \(t)" : t
+        }
+
+        // Noms des équipes
         var names: [String] = []
         for l in lines {
             let low = l.lowercased()
             if l.count < 2 || low == "nul" || low == "live" || low.contains("en direct") || l.contains("•") { continue }
+            if l.hasPrefix("+") || low.hasPrefix("aujourd") || low.hasPrefix("demain") || low.hasPrefix("hier") { continue }
+            if matches(l, #"^\d{1,3}(\+\d{1,2})?'"#) { continue }
+            if matches(l, #"(?i)^(mt|mi-temps|prolongation|q[1-4])\b"#) { continue }
             if matches(l, #"^[\d\s,.:+\-–h%]+$"#) { continue }
             if !names.contains(l) { names.append(l) }
         }
 
         let comps = URL(string: url)?.pathComponents ?? []
-        var comp = lines.first { $0.contains("•") } ?? ""
+        var comp = lines.first { $0.contains("•") && !matches($0, #"^\d{1,3}'"#) } ?? ""
         if comp.isEmpty, comps.count >= 3 { comp = pretty(comps[comps.count - 2]) }
 
-        var home = names.count > 0 ? names[0] : ""
-        var away = names.count > 1 ? names[1] : ""
+        var home = ""
+        var away = ""
+        if let first = names.first, first.contains(" - ") {
+            var t = first
+            if names.count > 1, names[1].count < 8, let c = names[1].first, c.isLowercase { t += names[1] }
+            let parts = t.components(separatedBy: " - ")
+            home = parts[0]
+            away = parts.count > 1 ? parts[1] : ""
+        } else {
+            home = names.count > 0 ? names[0] : ""
+            away = names.count > 1 ? names[1] : ""
+        }
         if home.isEmpty, let last = comps.last {
             home = pretty(last.replacingOccurrences(of: #"-m\d+$"#, with: "", options: .regularExpression))
             away = ""
@@ -337,6 +449,6 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
 
         let img = (d["img"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
         return Match(id: url, home: home, away: away, time: time, comp: comp,
-                     isLive: live, hasTV: d["tv"] as? Bool ?? false, image: img)
+                     isLive: live, minute: minute, score: score, hasTV: tv, image: img)
     }
 }

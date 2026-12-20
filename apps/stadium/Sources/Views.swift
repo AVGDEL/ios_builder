@@ -42,7 +42,7 @@ struct RootView: View {
             AccountScreen(model: web, close: { showAccount = false })
         }
         .sheet(isPresented: $showReport) {
-            ReportScreen(text: scraper.report)
+            ReportScreen(text: scraper.report + "\n== Lecteur (dernier match ouvert) ==\n" + web.log)
         }
         .task { await scraper.refresh() }
     }
@@ -55,11 +55,33 @@ struct HomeView: View {
     let play: (Match) -> Void
     let account: () -> Void
     let report: () -> Void
+    @State private var tvOnly = true
 
-    var featured: Match? {
-        scraper.rails.first(where: { $0.channel.id == "live" })?.matches.first
+    var allMatches: [Match] { scraper.rails.flatMap { $0.matches } }
+    var anyTV: Bool { allMatches.contains { $0.hasTV } }
+    var filtering: Bool { tvOnly && anyTV }
+
+    func visible(_ ms: [Match]) -> [Match] { filtering ? ms.filter { $0.hasTV } : ms }
+
+    var liveMatches: [Match] {
+        var seen = Set<String>()
+        var out: [Match] = []
+        for m in visible(allMatches) where m.isLive && !seen.contains(m.id) {
+            seen.insert(m.id)
+            out.append(m)
+        }
+        return out
     }
-    var hasAny: Bool { scraper.rails.contains { !$0.matches.isEmpty } }
+
+    var sportRails: [Rail] {
+        let liveIDs = Set(liveMatches.map { $0.id })
+        return scraper.rails
+            .filter { $0.channel.id != "live" }
+            .map { Rail(channel: $0.channel, matches: visible($0.matches).filter { !liveIDs.contains($0.id) }) }
+            .filter { !$0.matches.isEmpty }
+    }
+
+    var hasAny: Bool { !allMatches.isEmpty }
 
     var body: some View {
         ZStack {
@@ -68,7 +90,7 @@ struct HomeView: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 24) {
                     header
-                    if let f = featured {
+                    if let f = liveMatches.first {
                         Button { play(f) } label: { FeaturedCard(match: f) }.buttonStyle(.plain)
                     }
                     if scraper.isRefreshing && !hasAny {
@@ -78,13 +100,17 @@ struct HomeView: View {
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 30)
                     }
-                    ForEach(scraper.rails) { rail in
-                        if !rail.matches.isEmpty {
-                            RailView(rail: rail, play: play)
-                        }
+                    if !liveMatches.isEmpty {
+                        RailView(title: "🔴  En direct", colors: Channel.live.colors, matches: liveMatches, play: play)
                     }
-                    if !scraper.isRefreshing && !hasAny {
-                        emptyState
+                    ForEach(sportRails) { rail in
+                        RailView(title: "\(rail.channel.emoji)  \(rail.channel.name)",
+                                 colors: rail.channel.colors, matches: rail.matches, play: play)
+                    }
+                    if !scraper.isRefreshing && !hasAny { emptyState }
+                    if tvOnly && !anyTV && hasAny {
+                        Text("Détection Betclic TV indisponible : tous les matchs sont affichés.")
+                            .font(.system(size: 12)).foregroundColor(.white.opacity(0.5))
                     }
                     Text("Application non officielle, non affiliée à Betclic.")
                         .font(.system(size: 11)).foregroundColor(.white.opacity(0.35))
@@ -103,6 +129,16 @@ struct HomeView: View {
                 Circle().fill(accent).frame(width: 10, height: 10)
             }
             Spacer()
+            Button { tvOnly.toggle() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "play.tv.fill")
+                    Text("TV")
+                }
+                .font(.system(size: 12, weight: .heavy))
+                .foregroundColor(tvOnly ? .black : .white.opacity(0.7))
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Capsule().fill(tvOnly ? Color.white : Color.white.opacity(0.15)))
+            }
             Button { Task { await scraper.refresh() } } label: {
                 Image(systemName: "arrow.clockwise").font(.system(size: 18, weight: .bold))
                     .foregroundColor(.white.opacity(0.85))
@@ -122,7 +158,7 @@ struct HomeView: View {
         VStack(spacing: 12) {
             Text("📺").font(.system(size: 44))
             Text("Aucun match trouvé").font(.system(size: 18, weight: .bold, design: .rounded)).foregroundColor(.white)
-            Text("Connecte-toi à ton compte (icône en haut à droite), puis actualise. Si la liste reste vide, ouvre le rapport (🐞) et envoie-le moi.")
+            Text("Connecte-toi à ton compte (icône en haut à droite), puis actualise.")
                 .font(.system(size: 13)).foregroundColor(.white.opacity(0.6)).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 30)
@@ -153,8 +189,14 @@ struct Badges: View {
     var body: some View {
         HStack(spacing: 6) {
             if match.isLive {
-                Text("LIVE").font(.system(size: 10, weight: .heavy)).foregroundColor(.white)
+                Text(match.minute.isEmpty ? "LIVE" : "LIVE · \(match.minute)")
+                    .font(.system(size: 10, weight: .heavy)).foregroundColor(.white)
                     .padding(.horizontal, 7).padding(.vertical, 3).background(Capsule().fill(accent))
+                if !match.score.isEmpty {
+                    Text(match.score).font(.system(size: 11, weight: .heavy)).foregroundColor(.white)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Color.black.opacity(0.5)))
+                }
             } else if !match.time.isEmpty {
                 Text(match.time).font(.system(size: 11, weight: .bold)).foregroundColor(.white)
                     .padding(.horizontal, 8).padding(.vertical, 3).background(Capsule().fill(Color.white.opacity(0.18)))
@@ -190,18 +232,19 @@ struct FeaturedCard: View {
 }
 
 struct RailView: View {
-    let rail: Rail
+    let title: String
+    let colors: [Color]
+    let matches: [Match]
     let play: (Match) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("\(rail.channel.emoji)  \(rail.channel.name)")
-                .font(.system(size: 20, weight: .bold, design: .rounded)).foregroundColor(.white)
+            Text(title).font(.system(size: 20, weight: .bold, design: .rounded)).foregroundColor(.white)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
-                    ForEach(rail.matches) { m in
+                    ForEach(matches) { m in
                         Button { play(m) } label: {
-                            Poster(match: m, colors: rail.channel.colors)
+                            Poster(match: m, colors: colors)
                                 .frame(width: 250, height: 150)
                                 .overlay(alignment: .topLeading) { Badges(match: m).padding(12) }
                                 .overlay(alignment: .bottomLeading) {
@@ -227,53 +270,38 @@ struct RailView: View {
     }
 }
 
-// MARK: - Lecteur du match
+// MARK: - Page du match
 
 struct PlayerScreen: View {
     @ObservedObject var model: WebModel
     let match: Match
     let close: () -> Void
-    @State private var showSite = false
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            WebContainer(webView: model.webView)
-                .ignoresSafeArea(edges: .bottom)
-                .opacity(model.playerState == .ready || showSite ? 1 : 0)
-                .allowsHitTesting(model.playerState == .ready || showSite)
-
-            if model.playerState == .loading {
-                VStack(spacing: 14) {
-                    ProgressView().tint(.white)
-                    Text(match.title).font(.system(size: 16, weight: .bold, design: .rounded)).foregroundColor(.white)
-                    Text("Chargement du match…").font(.system(size: 13)).foregroundColor(.white.opacity(0.6))
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button(action: close) {
+                    Image(systemName: "xmark").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
+                        .frame(width: 38, height: 38).background(Circle().fill(Color.white.opacity(0.15)))
                 }
-            }
-            if model.playerState == .noVideo && !showSite {
-                VStack(spacing: 14) {
-                    Text("📡").font(.system(size: 40))
-                    Text("Pas de flux vidéo trouvé").font(.system(size: 17, weight: .bold, design: .rounded)).foregroundColor(.white)
-                    Text("Ce match n'est peut-être pas diffusé, ou ton compte n'est pas éligible.")
-                        .font(.system(size: 13)).foregroundColor(.white.opacity(0.6)).multilineTextAlignment(.center)
-                    Button("Voir la page Betclic") { showSite = true }
-                        .font(.system(size: 14, weight: .bold)).foregroundColor(.black)
-                        .padding(.horizontal, 18).padding(.vertical, 10).background(Capsule().fill(Color.white))
-                }
-                .padding(30)
-            }
-            VStack {
-                HStack {
-                    Button(action: close) {
-                        Image(systemName: "xmark").font(.system(size: 15, weight: .bold)).foregroundColor(.white)
-                            .frame(width: 38, height: 38).background(Circle().fill(Color.black.opacity(0.55)))
-                    }
-                    Spacer()
-                }
+                Text(match.title).font(.system(size: 14, weight: .bold, design: .rounded))
+                    .foregroundColor(.white).lineLimit(1)
                 Spacer()
+                if model.searching && !model.isolated {
+                    ProgressView().scaleEffect(0.8).tint(.white)
+                }
+                Button { model.toggleIsolation() } label: {
+                    Text(model.isolated ? "Voir la page" : "Lecteur seul")
+                        .font(.system(size: 13, weight: .bold)).foregroundColor(.black)
+                        .padding(.horizontal, 12).padding(.vertical, 8).background(Capsule().fill(Color.white))
+                }
             }
-            .padding(14)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Color.black)
+
+            WebContainer(webView: model.webView)
         }
+        .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
     }
 }
