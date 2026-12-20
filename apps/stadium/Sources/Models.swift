@@ -33,4 +33,5 @@ struct Channel: Identifiable {
 
     static let all: [Channel] = [live, football, tennis, basket, rugby, home]
     static let grid: [Channel] = [football, tennis, basket, rugby]
+    static let scrapable: [Channel] = [live, football, tennis, basket, rugby]
 }
