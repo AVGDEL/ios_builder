@@ -57,28 +57,43 @@ struct HomeView: View {
     let report: () -> Void
     @State private var tvOnly = true
 
-    var allMatches: [Match] { scraper.rails.flatMap { $0.matches } }
-    var anyTV: Bool { allMatches.contains { $0.hasTV } }
-    var filtering: Bool { tvOnly && anyTV }
-
-    func visible(_ ms: [Match]) -> [Match] { filtering ? ms.filter { $0.hasTV } : ms }
-
-    var liveMatches: [Match] {
-        var seen = Set<String>()
+    // Tous les matchs, sans doublon (on garde la version avec image).
+    var allMatches: [Match] {
         var out: [Match] = []
-        for m in visible(allMatches) where m.isLive && !seen.contains(m.id) {
-            seen.insert(m.id)
-            out.append(m)
+        for m in scraper.rails.flatMap({ $0.matches }) {
+            if let i = out.firstIndex(where: { $0.id == m.id }) {
+                if out[i].image == nil && m.image != nil { out[i] = m }
+            } else {
+                out.append(m)
+            }
         }
         return out
     }
 
+    var anyTV: Bool { allMatches.contains { $0.hasTV } }
+    var filtering: Bool { tvOnly && anyTV }
+    func visible(_ ms: [Match]) -> [Match] { filtering ? ms.filter { $0.hasTV } : ms }
+    func byInterest(_ ms: [Match]) -> [Match] { ms.sorted { $0.interest > $1.interest } }
+
+    var upcoming: [Match] { byInterest(visible(allMatches).filter { !$0.isLive }) }
+    var live: [Match] { byInterest(visible(allMatches).filter { $0.isLive }) }
+
+    var hero: Match? {
+        upcoming.first(where: { $0.image != nil }) ?? upcoming.first ?? live.first
+    }
+
+    var highlights: [Match] {
+        let pool = upcoming.filter { $0.id != hero?.id }
+        let withImg = pool.filter { $0.image != nil }
+        return Array((withImg.count >= 3 ? withImg : pool).prefix(10))
+    }
+
     var sportRails: [Rail] {
-        let liveIDs = Set(liveMatches.map { $0.id })
-        return scraper.rails
+        scraper.rails
             .filter { $0.channel.id != "live" }
-            .map { Rail(channel: $0.channel, matches: visible($0.matches).filter { !liveIDs.contains($0.id) }) }
+            .map { Rail(channel: $0.channel, matches: byInterest(visible($0.matches).filter { !$0.isLive })) }
             .filter { !$0.matches.isEmpty }
+            .sorted { ($0.matches.first?.interest ?? 0) > ($1.matches.first?.interest ?? 0) }
     }
 
     var hasAny: Bool { !allMatches.isEmpty }
@@ -88,11 +103,13 @@ struct HomeView: View {
             LinearGradient(colors: [bgTop, bgBottom], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 26) {
                     header
-                    if let f = liveMatches.first {
-                        Button { play(f) } label: { FeaturedCard(match: f) }.buttonStyle(.plain)
+
+                    if let h = hero {
+                        Button { play(h) } label: { FeaturedCard(match: h) }.buttonStyle(.plain)
                     }
+
                     if scraper.isRefreshing && !hasAny {
                         HStack(spacing: 10) {
                             ProgressView().tint(.white)
@@ -100,13 +117,31 @@ struct HomeView: View {
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 30)
                     }
-                    if !liveMatches.isEmpty {
-                        RailView(title: "🔴  En direct", colors: Channel.live.colors, matches: liveMatches, play: play)
+
+                    if !highlights.isEmpty {
+                        RailView(title: "⭐  À ne pas rater",
+                                 colors: [Color(hex: 0x6D1B7B), Color(hex: 0x1B1040)],
+                                 matches: highlights, play: play)
                     }
+
                     ForEach(sportRails) { rail in
                         RailView(title: "\(rail.channel.emoji)  \(rail.channel.name)",
                                  colors: rail.channel.colors, matches: rail.matches, play: play)
                     }
+
+                    if !live.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("🔴  En direct · \(live.count)")
+                                .font(.system(size: 20, weight: .bold, design: .rounded)).foregroundColor(.white)
+                            ForEach(live) { m in
+                                Button { play(m) } label: { LiveRow(match: m) }.buttonStyle(.plain)
+                            }
+                        }
+                    } else if hasAny {
+                        Text("Aucun match Betclic TV en direct pour l'instant.")
+                            .font(.system(size: 13)).foregroundColor(.white.opacity(0.5))
+                    }
+
                     if !scraper.isRefreshing && !hasAny { emptyState }
                     if tvOnly && !anyTV && hasAny {
                         Text("Détection Betclic TV indisponible : tous les matchs sont affichés.")
@@ -221,7 +256,7 @@ struct FeaturedCard: View {
                     if !match.comp.isEmpty {
                         Text(match.comp).font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.7))
                     }
-                    HStack(spacing: 8) { Image(systemName: "play.fill"); Text("Regarder") }
+                    HStack(spacing: 8) { Image(systemName: "play.fill"); Text(match.isLive ? "Regarder" : "Voir le match") }
                         .font(.system(size: 14, weight: .bold)).foregroundColor(.black)
                         .padding(.horizontal, 16).padding(.vertical, 9).background(Capsule().fill(Color.white))
                 }
@@ -267,6 +302,37 @@ struct RailView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Ligne "en direct"
+
+struct LiveRow: View {
+    let match: Match
+    var body: some View {
+        HStack(spacing: 12) {
+            Poster(match: match, colors: Channel.live.colors)
+                .frame(width: 96, height: 60)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(match.title).font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundColor(.white).lineLimit(2).multilineTextAlignment(.leading)
+                if !match.comp.isEmpty {
+                    Text(match.comp).font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.white.opacity(0.6)).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 6)
+            VStack(alignment: .trailing, spacing: 3) {
+                if !match.score.isEmpty {
+                    Text(match.score).font(.system(size: 17, weight: .black, design: .rounded)).foregroundColor(.white)
+                }
+                Text(match.minute.isEmpty ? "LIVE" : match.minute)
+                    .font(.system(size: 11, weight: .heavy)).foregroundColor(accent)
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.06)))
     }
 }
 

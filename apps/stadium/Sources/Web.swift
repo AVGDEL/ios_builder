@@ -171,6 +171,7 @@ struct Match: Identifiable {
     let score: String
     let hasTV: Bool
     let image: URL?
+    var order: Int = 0
     var title: String { away.isEmpty ? home : "\(home) – \(away)" }
 }
 
@@ -357,8 +358,9 @@ final class Scraper: NSObject, ObservableObject, WKNavigationDelegate {
         var raws: [String] = []
         var seen = Set<String>()
         for d in arr {
-            if let m = makeMatch(d), !seen.contains(m.id) {
+            if var m = makeMatch(d), !seen.contains(m.id) {
                 seen.insert(m.id)
+                m.order = items.count
                 items.append(m)
             }
             let l = (d["lines"] as? [String] ?? []).joined(separator: " | ")
