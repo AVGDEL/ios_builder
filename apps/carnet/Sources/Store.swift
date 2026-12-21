@@ -237,7 +237,9 @@ enum TripBuilder {
             progress("Météo \(i + 1)/\(steps.count)", 0.78 + 0.1 * Double(i) / Double(steps.count))
             guard let c = steps[i].coord else { continue }
             let key = "\(isoDay(steps[i].date))-\(Int(c.latitude.rounded()))-\(Int(c.longitude.rounded()))"
-            if let w = wcache[key] ?? (await weather(c, steps[i].date)) {
+            var found = wcache[key]
+            if found == nil { found = await weather(c, steps[i].date) }
+            if let w = found {
                 wcache[key] = w
                 steps[i].temp = w.0
                 steps[i].sky = w.1
