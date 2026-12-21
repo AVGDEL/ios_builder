@@ -1,0 +1,29 @@
+name: Carnet
+options:
+  bundleIdPrefix: com.avgdel
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  Carnet:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Carnet
+        UILaunchScreen: {}
+        NSPhotoLibraryUsageDescription: "Carnet lit la date et le lieu de tes photos pour créer le livre du voyage."
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.avgdel.carnet
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: "NO"

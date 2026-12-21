@@ -27,13 +27,14 @@ jobs:
       - name: Build (unsigned)
         working-directory: apps/${{ inputs.app }}
         run: |
+          set -o pipefail
           PROJ=$(ls -d *.xcodeproj | head -1)
           SCHEME="${PROJ%.xcodeproj}"
           xcodebuild -project "$PROJ" -scheme "$SCHEME" \
             -configuration Release -sdk iphoneos \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build
+            build 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Package IPA
         working-directory: apps/${{ inputs.app }}
@@ -49,3 +50,12 @@ jobs:
           gh release create "${{ inputs.app }}-${{ github.run_number }}" "${{ inputs.app }}.ipa" \
             --title "${{ inputs.app }} #${{ github.run_number }}" \
             --notes "IPA non signé (${{ inputs.app }}), à installer via LiveContainer ou un outil de sideloading."
+
+      - name: Publish build log on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { grep -E "error:|BUILD FAILED" "$RUNNER_TEMP/build.log" | head -60; echo "-----"; tail -n 40 "$RUNNER_TEMP/build.log"; } > "$RUNNER_TEMP/build-errors.log" || true
+          gh release create "buildlog-${{ inputs.app }}-${{ github.run_number }}" "$RUNNER_TEMP/build-errors.log" --prerelease \
+            --title "Build log ${{ inputs.app }} #${{ github.run_number }}" --notes "Échec du build" || true
