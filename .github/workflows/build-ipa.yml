@@ -7,13 +7,18 @@ on:
         description: "Nom du dossier de l'app dans apps/"
         required: true
         type: string
+      runner:
+        description: "Machine de build (macos-latest, macos-15-intel...)"
+        required: false
+        default: macos-latest
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
 
