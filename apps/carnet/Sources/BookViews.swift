@@ -13,6 +13,31 @@ func loadImage(_ path: String) -> UIImage? {
     return i
 }
 
+/// Couverture aplatie en une seule image (photo + dégradé) : évite la page noire dans le PDF.
+func coverImage(_ path: String) -> UIImage? {
+    let key = ("cover:" + path) as NSString
+    if let c = ImageCache.shared.object(forKey: key) { return c }
+    guard let src = loadImage(path) else { return nil }
+    let size = CGSize(width: 1000, height: 750)
+    let fmt = UIGraphicsImageRendererFormat()
+    fmt.scale = 2
+    fmt.opaque = true
+    let img = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+        UIColor.black.setFill()
+        ctx.fill(CGRect(origin: .zero, size: size))
+        let k = max(size.width / src.size.width, size.height / src.size.height)
+        let w = src.size.width * k, h = src.size.height * k
+        src.draw(in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let colors = [UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.black.withAlphaComponent(0.6).cgColor] as CFArray
+        if let g = CGGradient(colorsSpace: cs, colors: colors, locations: [0, 1]) {
+            ctx.cgContext.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+        }
+    }
+    ImageCache.shared.setObject(img, forKey: key)
+    return img
+}
+
 struct PhotoView: View {
     let path: String
     var body: some View {
@@ -81,8 +106,11 @@ struct PageView: View {
         switch page.kind {
         case .cover:
             ZStack {
-                PhotoView(path: trip.cover.path).frame(width: 1000, height: 750).clipped()
-                LinearGradient(colors: [Color.black.opacity(0.35), Color.black.opacity(0.6)], startPoint: .top, endPoint: .bottom)
+                if let ci = coverImage(trip.cover.path) {
+                    Image(uiImage: ci).resizable().frame(width: 1000, height: 750)
+                } else {
+                    Color.black
+                }
                 VStack(spacing: 16) {
                     Text(trip.year)
                         .font(.system(size: 22, weight: .bold)).foregroundColor(.white)
@@ -93,28 +121,6 @@ struct PageView: View {
                         .padding(.horizontal, 60)
                     if !trip.flagLine.isEmpty { Text(trip.flagLine).font(.system(size: 44)) }
                 }
-            }
-
-        case .title:
-            ZStack {
-                Color.white
-                Circle().fill(teal.opacity(0.12)).frame(width: 520, height: 520).offset(x: 280, y: 120)
-                VStack(alignment: .leading, spacing: 14) {
-                    Spacer()
-                    Text(trip.flagLine).font(.system(size: 40))
-                    Text(trip.title.uppercased())
-                        .font(.system(size: 64, weight: .black, design: .rounded)).foregroundColor(navy)
-                        .minimumScaleFactor(0.4).lineLimit(2)
-                    if !trip.travelers.isEmpty {
-                        Text(trip.travelers.uppercased())
-                            .font(.system(size: 22, weight: .bold)).foregroundColor(teal)
-                    }
-                    Text("\(trip.year) · \(trip.photoCount) photos")
-                        .font(.system(size: 20, weight: .medium)).foregroundColor(navy.opacity(0.5))
-                    Spacer()
-                }
-                .padding(.horizontal, 90)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
         case .summary:

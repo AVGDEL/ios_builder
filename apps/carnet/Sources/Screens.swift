@@ -155,6 +155,9 @@ struct ViewerView: View {
                 }
             }
         }
+        .onChange(of: store.pages.count) { n in
+            if index >= n { index = max(0, n - 1) }
+        }
         .sheet(isPresented: $showEdit) { EditorView(store: store) }
         .sheet(item: $share) { item in ShareSheet(url: item.url) }
         .fullScreenCover(isPresented: $zoom) {
@@ -227,6 +230,10 @@ struct EditorView: View {
     var body: some View {
         NavigationView {
             Form {
+                Section {
+                    NavigationLink("Photos : ordre, ajout, remplacement") { PagesEditor(store: store) }
+                    NavigationLink("Étapes : ordre et noms") { StepsEditor(store: store) }
+                }
                 Section("Livre") {
                     TextField("Titre", text: titleBinding)
                     TextField("Voyageurs", text: travelersBinding)
@@ -237,6 +244,25 @@ struct EditorView: View {
                             ForEach(Array(trip.steps.enumerated()), id: \.offset) { i, s in
                                 Text("\(i + 1). \(s.place)").tag(i)
                             }
+                        }
+                    }
+                    if !trip.rejected.isEmpty {
+                        Section("Photos écartées (\(trip.rejected.count)) · touche pour remettre") {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(spacing: 8) {
+                                    ForEach(trip.rejected) { r in
+                                        Button { store.trip?.restore(r) } label: {
+                                            VStack(spacing: 4) {
+                                                PhotoView(path: r.photo.path)
+                                                    .frame(width: 84, height: 64).clipped()
+                                                Text(r.reason).font(.system(size: 10)).foregroundColor(.secondary)
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .frame(height: 86)
                         }
                     }
                     Section("Photo de couverture") {

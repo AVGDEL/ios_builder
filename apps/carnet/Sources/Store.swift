@@ -33,7 +33,7 @@ final class Store: ObservableObject {
         }
         var photos: [PhotoItem] = []
         for (i, item) in items.enumerated() {
-            phase = .working("Lecture des photos \(i + 1)/\(items.count)", 0.6 * Double(i) / Double(items.count))
+            phase = .working("Lecture des photos \(i + 1)/\(items.count)", 0.45 * Double(i) / Double(items.count))
             if let p = await Importer.load(item) { photos.append(p) }
         }
         guard !photos.isEmpty else {
@@ -41,9 +41,13 @@ final class Store: ObservableObject {
             phase = .home
             return
         }
-        let t = await TripBuilder.build(photos: photos) { msg, f in
+        let sorted = await Cleaner.clean(photos) { f in
+            self.phase = .working("Tri des photos…", 0.45 + 0.17 * f)
+        }
+        var t = await TripBuilder.build(photos: sorted.kept) { msg, f in
             self.phase = .working(msg, f)
         }
+        t.rejected = sorted.rejected
         trip = t
         phase = .ready
     }

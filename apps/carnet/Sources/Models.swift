@@ -89,6 +89,16 @@ struct Trip {
     var cover: PhotoItem
     var homeIndex = 0
     var routeMap: UIImage?
+    var rejected: [Rejected] = []
+
+    mutating func restore(_ r: Rejected) {
+        guard !steps.isEmpty else { return }
+        let gap = { (s: Step) in s.photos.map { abs($0.date.timeIntervalSince(r.photo.date)) }.min() ?? .infinity }
+        let i = steps.indices.min { gap(steps[$0]) < gap(steps[$1]) }!
+        steps[i].photos.append(r.photo)
+        steps[i].photos.sort { $0.date < $1.date }
+        rejected.removeAll { $0.id == r.id }
+    }
 
     var year: String {
         guard let d = steps.first?.date else { return "" }
@@ -131,14 +141,14 @@ struct Trip {
 
 struct BookPage: Identifiable {
     enum Kind {
-        case cover, title, summary, route, header(Int), photos([PhotoItem]), end
+        case cover, summary, route, header(Int), photos([PhotoItem]), end
     }
     let id = UUID()
     let kind: Kind
 }
 
 func makePages(_ t: Trip) -> [BookPage] {
-    var out: [BookPage] = [BookPage(kind: .cover), BookPage(kind: .title), BookPage(kind: .summary)]
+    var out: [BookPage] = [BookPage(kind: .cover), BookPage(kind: .summary)]
     if t.routeMap != nil { out.append(BookPage(kind: .route)) }
     let sizes = [4, 3, 6, 2, 5, 4]
     for (i, s) in t.steps.enumerated() {
