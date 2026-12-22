@@ -29,14 +29,27 @@ video{width:100%;max-height:52vh;background:#000;border-radius:8px;margin:12px 0
 #eps button{text-align:left;overflow-wrap:anywhere}
 #eps .on{background:var(--acc);color:var(--bg)}
 #desc,#status{color:var(--mute)}
+#srcForm{display:flex;gap:8px;margin:12px 0}
+#srcForm input{flex:1;min-width:0;cursor:text}
+#srcList div{display:flex;gap:8px;justify-content:space-between;align-items:center;margin-top:8px;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
 <header>
   <h1>Médiathèque</h1>
   <input type="search" id="q" placeholder="Chercher un titre" aria-label="Chercher">
+  <button id="srcBtn">Mes sources</button>
+  <button id="refresh">Actualiser</button>
   <label class="file">Lire mes fichiers<input id="local" type="file" accept="video/*" multiple hidden></label>
 </header>
+<dialog id="srcDlg">
+  <button id="srcClose">Fermer</button>
+  <h2>Mes sources</h2>
+  <p>Colle un lien Internet Archive (collection ou film), par exemple archive.org/details/prelinger. Seuls les titres sous licence domaine public ou Creative Commons sont affichés.</p>
+  <form id="srcForm"><input id="srcUrl" placeholder="https://archive.org/details/…" aria-label="Lien" autocapitalize="off" autocorrect="off"><button>Ajouter</button></form>
+  <p id="srcMsg" role="status"></p>
+  <div id="srcList"></div>
+</dialog>
 <p id="status">Chargement du catalogue…</p>
 <main id="rows"></main>
 <div id="grid"></div>
@@ -63,16 +76,47 @@ const CATS=[
 const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}},
  set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
 
+const LIC='licenseurl:(*publicdomain* OR *creativecommons*)';
+const DAY=864e5;
+// catalogue gardé 24 h ; l'ancienne copie sert si le réseau manque
 async function search(q,rows=30){
+ const k='q:'+rows+':'+q,c=store.get(k);
+ if(c&&Date.now()-c.t<DAY)return c.d;
+ try{const d=await remote(q,rows);if(d.length)store.set(k,{t:Date.now(),d});return d}
+ catch(e){if(c)return c.d;throw e}
+}
+async function remote(q,rows){
  const p=new URLSearchParams({q,rows,output:'json'});
  p.append('fl[]','identifier');p.append('fl[]','title');p.append('sort[]','downloads desc');
  const r=await fetch('https://archive.org/advancedsearch.php?'+p);
  if(!r.ok)throw new Error(r.status);
  return (await r.json()).response.docs;
 }
+// dans l'app iOS, les images passent par un cache sur disque
+const cached=u=>window.APPCACHE?'poster://img/?u='+encodeURIComponent(u):u;
+const thumb=id=>'https://archive.org/services/img/'+encodeURIComponent(id);
+const path=n=>n.split('/').map(encodeURIComponent).join('/');
+function show(img,u){img.onerror=()=>{img.onerror=null;img.src=u};img.src=cached(u)}
+// cherche une vraie affiche parmi les fichiers du titre, une seule fois par titre
+async function findPoster(img,id){
+ let u=store.get('p:'+id);
+ if(!u){
+  try{
+   const m=await (await fetch('https://archive.org/metadata/'+encodeURIComponent(id))).json();
+   const f=(m.files||[]).find(f=>/(poster|cover|affiche)[^/]*\.(jpe?g|png)$/i.test(f.name)&&!/thumb/i.test(f.name));
+   u=f?`https://archive.org/download/${encodeURIComponent(id)}/${path(f.name)}`:thumb(id);
+   store.set('p:'+id,u);
+  }catch{return}
+ }
+ if(u!==thumb(id))show(img,u);
+}
+const seen=new IntersectionObserver(es=>es.forEach(e=>{
+ if(!e.isIntersecting)return;
+ seen.unobserve(e.target);findPoster(e.target,e.target.dataset.id);
+}),{rootMargin:'200px'});
 function card(d){
  const b=document.createElement('button');b.className='card';
- const img=new Image();img.loading='lazy';img.alt='';img.src='https://archive.org/services/img/'+encodeURIComponent(d.identifier);
+ const img=new Image();img.alt='';img.dataset.id=d.identifier;show(img,store.get('p:'+d.identifier)||thumb(d.identifier));seen.observe(img);
  const s=document.createElement('span');s.textContent=d.title||d.identifier;
  b.append(img,s);b.onclick=()=>open_(d);return b;
 }
@@ -80,16 +124,60 @@ function section(name,docs){
  const s=document.createElement('section'),h=document.createElement('h2'),r=document.createElement('div');
  h.textContent=name;r.className='row';r.append(...docs.map(card));s.append(h,r);return s;
 }
+const sources=()=>store.get('sources')||[];
+function cats(){
+ const own=sources().map(x=>[x.title,x.type==='collection'
+  ?`collection:${x.id} AND mediatype:movies AND ${LIC}`
+  :`identifier:${x.id} AND mediatype:movies AND ${LIC}`]);
+ return [...own,...CATS];
+}
+let gen=0;
 async function home(){
- const slots=CATS.map(()=>$('rows').appendChild(document.createElement('div')));
- let ok=0;
- await Promise.all(CATS.map(async([name,q],i)=>{
-  try{const docs=await search(q);if(docs.length){slots[i].append(section(name,docs));ok++}}catch{}
- }));
- $('status').textContent=ok?'':'Catalogue injoignable. Ouvre ce fichier dans Safari ou Chrome avec une connexion, puis recharge.';
+ const g=++gen,list=cats();
+ $('rows').replaceChildren();
+ const slots=list.map(()=>$('rows').appendChild(document.createElement('div')));
+ if($('local').mine)$('rows').prepend($('local').mine);
  const recent=store.get('recent')||[];
  if(recent.length)$('rows').prepend(section('Reprendre',recent));
+ let ok=0;
+ await Promise.all(list.map(async([name,q],i)=>{
+  try{const docs=await search(q);if(g===gen&&docs.length){slots[i].append(section(name,docs));ok++}}catch{}
+ }));
+ if(g===gen)$('status').textContent=ok?'':'Catalogue injoignable. Vérifie la connexion puis touche Actualiser.';
 }
+$('refresh').onclick=()=>{
+ try{Object.keys(localStorage).filter(k=>k.startsWith('q:')).forEach(k=>{const c=store.get(k);if(c)store.set(k,{t:0,d:c.d})})}catch{}
+ home();
+};
+
+function drawSources(){
+ $('srcList').replaceChildren(...sources().map(x=>{
+  const row=document.createElement('div'),n=document.createElement('span'),del=document.createElement('button');
+  n.textContent=x.title;del.textContent='Retirer';
+  del.onclick=()=>{store.set('sources',sources().filter(y=>y.id!==x.id));drawSources();home()};
+  row.append(n,del);return row;
+ }));
+}
+$('srcBtn').onclick=()=>{$('srcMsg').textContent='';drawSources();$('srcDlg').showModal()};
+$('srcClose').onclick=()=>$('srcDlg').close();
+$('srcForm').onsubmit=async e=>{
+ e.preventDefault();
+ const msg=t=>$('srcMsg').textContent=t;
+ const m=$('srcUrl').value.trim().match(/^(?:https?:\/\/)?(?:www\.)?archive\.org\/details\/([A-Za-z0-9._-]+)\/?(?:[?#].*)?$/);
+ if(!m)return msg('Seuls les liens archive.org/details/… sont acceptés.');
+ const id=m[1];
+ if(sources().some(x=>x.id===id))return msg('Déjà ajouté.');
+ msg('Vérification…');
+ try{
+  const meta=(await (await fetch('https://archive.org/metadata/'+encodeURIComponent(id))).json()).metadata;
+  if(!meta)return msg('Lien introuvable.');
+  const type=meta.mediatype==='collection'?'collection':'item';
+  const q=(type==='collection'?'collection:':'identifier:')+id+' AND mediatype:movies AND '+LIC;
+  if(!(await search(q)).length)return msg('Aucune vidéo sous licence libre à cette adresse.');
+  store.set('sources',[...sources(),{id,type,title:[].concat(meta.title||id)[0]}]);
+  $('srcUrl').value='';msg('Ajouté.');drawSources();home();
+ }catch{msg('Vérification impossible. Vérifie la connexion.')}
+};
 
 let key=null,token=0;
 function play(url,k,btn){
