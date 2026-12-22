@@ -1,0 +1,22 @@
+name: Mediatheque
+options:
+  bundleIdPrefix: com.avgdel
+targets:
+  Mediatheque:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources: [Sources]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Médiathèque
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.avgdel.mediatheque
+        TARGETED_DEVICE_FAMILY: "1,2"

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Médiathèque</title>
+<style>
+:root{--bg:#f3f4f8;--fg:#171a2b;--mute:#646a82;--card:#dfe2ec;--acc:#3f51d8}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#121526;--fg:#eceefa;--mute:#989ebb;--card:#222741;--acc:#8c9bff}}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 0 40px}
+header,section,#grid,#status{padding-inline:max(16px,4vw)}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-block:18px}
+h1{font-size:28px;letter-spacing:-.02em;margin-right:auto}
+h2{font-size:19px;margin:22px 0 10px}
+button,input,.file{font:inherit;color:var(--fg);background:var(--card);border:0;border-radius:8px;padding:8px 14px;cursor:pointer}
+input[type=search]{min-width:0;flex:1 1 180px;max-width:320px;cursor:text}
+.row{display:flex;gap:12px;overflow-x:auto;padding-bottom:8px;scroll-snap-type:x proximity}
+.row .card{flex:0 0 150px;scroll-snap-align:start}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:14px}
+.card{background:none;padding:0;text-align:left;border-radius:10px}
+.card img{width:100%;aspect-ratio:2/3;object-fit:cover;background:var(--card);border-radius:10px;display:block}
+.card span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:13px;margin-top:6px}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+dialog{width:min(900px,94vw);max-height:92vh;border:0;border-radius:14px;background:var(--bg);color:var(--fg);padding:18px}
+dialog::backdrop{background:#000c}
+video{width:100%;max-height:52vh;background:#000;border-radius:8px;margin:12px 0}
+#eps{display:grid;gap:6px}
+#eps button{text-align:left;overflow-wrap:anywhere}
+#eps .on{background:var(--acc);color:var(--bg)}
+#desc,#status{color:var(--mute)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Médiathèque</h1>
+  <input type="search" id="q" placeholder="Chercher un titre" aria-label="Chercher">
+  <label class="file">Lire mes fichiers<input id="local" type="file" accept="video/*" multiple hidden></label>
+</header>
+<p id="status">Chargement du catalogue…</p>
+<main id="rows"></main>
+<div id="grid"></div>
+<dialog id="dlg">
+  <button id="close">Fermer</button>
+  <h2 id="title"></h2>
+  <video id="video" controls playsinline></video>
+  <div id="eps"></div>
+  <p id="desc"></p>
+</dialog>
+<script>
+const $=id=>document.getElementById(id);
+const PD='mediatype:movies AND licenseurl:*publicdomain*';
+const CATS=[
+ ['Films les plus vus',`${PD} AND collection:feature_films`],
+ ['Comédie',`${PD} AND collection:feature_films AND subject:comedy`],
+ ['Horreur',`${PD} AND collection:feature_films AND subject:horror`],
+ ['Science-fiction',`${PD} AND collection:feature_films AND subject:(sci-fi OR "science fiction")`],
+ ['Western',`${PD} AND collection:feature_films AND subject:western`],
+ ['Film noir',`${PD} AND subject:"film noir"`],
+ ['Séries classiques',`${PD} AND collection:classic_tv`],
+ ['Dessins animés',`${PD} AND collection:classic_cartoons`]
+];
+const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}},
+ set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
+
+async function search(q,rows=30){
+ const p=new URLSearchParams({q,rows,output:'json'});
+ p.append('fl[]','identifier');p.append('fl[]','title');p.append('sort[]','downloads desc');
+ const r=await fetch('https://archive.org/advancedsearch.php?'+p);
+ if(!r.ok)throw new Error(r.status);
+ return (await r.json()).response.docs;
+}
+function card(d){
+ const b=document.createElement('button');b.className='card';
+ const img=new Image();img.loading='lazy';img.alt='';img.src='https://archive.org/services/img/'+encodeURIComponent(d.identifier);
+ const s=document.createElement('span');s.textContent=d.title||d.identifier;
+ b.append(img,s);b.onclick=()=>open_(d);return b;
+}
+function section(name,docs){
+ const s=document.createElement('section'),h=document.createElement('h2'),r=document.createElement('div');
+ h.textContent=name;r.className='row';r.append(...docs.map(card));s.append(h,r);return s;
+}
+async function home(){
+ const slots=CATS.map(()=>$('rows').appendChild(document.createElement('div')));
+ let ok=0;
+ await Promise.all(CATS.map(async([name,q],i)=>{
+  try{const docs=await search(q);if(docs.length){slots[i].append(section(name,docs));ok++}}catch{}
+ }));
+ $('status').textContent=ok?'':'Catalogue injoignable. Ouvre ce fichier dans Safari ou Chrome avec une connexion, puis recharge.';
+ const recent=store.get('recent')||[];
+ if(recent.length)$('rows').prepend(section('Reprendre',recent));
+}
+
+let key=null,token=0;
+function play(url,k,btn){
+ key=k;const v=$('video');v.src=url;
+ v.onloadedmetadata=()=>{const t=store.get('t:'+k);if(t&&t<v.duration-30)v.currentTime=t};
+ v.play().catch(()=>{});
+ [...$('eps').children].forEach(x=>x.classList.toggle('on',x===btn));
+}
+$('video').ontimeupdate=e=>{if(key&&e.target.currentTime>5)store.set('t:'+key,Math.floor(e.target.currentTime))};
+
+async function open_(d){
+ const mine=++token;
+ $('title').textContent=d.title||d.identifier;$('desc').textContent='Chargement…';
+ $('eps').replaceChildren();$('dlg').showModal();
+ try{
+  const m=await (await fetch('https://archive.org/metadata/'+encodeURIComponent(d.identifier))).json();
+  if(mine!==token)return;
+  // une version lisible par vidéo, MP4 en priorité
+  const rank={mp4:0,m4v:1,webm:2,ogv:3},best={};
+  for(const f of m.files||[]){
+   const ext=f.name.split('.').pop().toLowerCase();
+   if(!(ext in rank))continue;
+   const base=(f.original||f.name).replace(/\.[^.]+$/,'');
+   if(!best[base]||rank[ext]<best[base].r)best[base]={name:f.name,r:rank[ext],base};
+  }
+  const list=Object.values(best).sort((a,b)=>a.base.localeCompare(b.base,undefined,{numeric:true}));
+  const tmp=document.createElement('div');
+  tmp.innerHTML=new DOMParser().parseFromString([].concat(m.metadata.description||'').join(' '),'text/html').body.textContent;
+  $('desc').textContent=tmp.textContent;
+  if(!list.length){$('desc').textContent='Aucune version lisible dans le navigateur.';return}
+  list.forEach((f,i)=>{
+   const url=`https://archive.org/download/${encodeURIComponent(d.identifier)}/${f.name.split('/').map(encodeURIComponent).join('/')}`;
+   const b=document.createElement('button');b.textContent=f.base.split('/').pop();
+   b.onclick=()=>play(url,d.identifier+'/'+f.name,b);
+   $('eps').append(b);
+   if(!i)play(url,d.identifier+'/'+f.name,b);
+  });
+  const recent=(store.get('recent')||[]).filter(x=>x.identifier!==d.identifier);
+  store.set('recent',[d,...recent].slice(0,20));
+ }catch{if(mine===token)$('desc').textContent='Chargement impossible. Vérifie la connexion et réessaie.'}
+}
+function stop(){token++;key=null;const v=$('video');v.pause();v.removeAttribute('src');v.load()}
+$('close').onclick=()=>$('dlg').close();
+$('dlg').onclose=stop;
+
+$('local').onchange=e=>{
+ const files=[...e.target.files];if(!files.length)return;
+ const s=document.createElement('section'),h=document.createElement('h2'),r=document.createElement('div');
+ h.textContent='Mes fichiers';r.style.cssText='display:grid;gap:6px';
+ for(const f of files){
+  const b=document.createElement('button');b.textContent=f.name;b.style.textAlign='left';
+  b.onclick=()=>{token++;$('title').textContent=f.name;$('desc').textContent='';$('eps').replaceChildren();$('dlg').showModal();play(URL.createObjectURL(f),'local/'+f.name+f.size)};
+  r.append(b);
+ }
+ $('local').mine?.remove();$('local').mine=s;s.append(h,r);$('rows').prepend(s);
+};
+
+let timer;
+$('q').oninput=e=>{
+ clearTimeout(timer);
+ timer=setTimeout(async()=>{
+  const t=e.target.value.replace(/[^\p{L}\p{N} ]/gu,' ').trim();
+  $('rows').hidden=!!t;$('grid').replaceChildren();$('status').textContent='';
+  if(!t)return;
+  $('status').textContent='Recherche…';
+  try{
+   const docs=await search(`${PD} AND title:(${t})`,60);
+   if(t!==e.target.value.replace(/[^\p{L}\p{N} ]/gu,' ').trim())return;
+   $('grid').replaceChildren(...docs.map(card));
+   $('status').textContent=docs.length?'':'Aucun titre trouvé. Essaie le titre original en anglais.';
+  }catch{$('status').textContent='Recherche impossible. Vérifie la connexion.'}
+ },400);
+};
+home();
+</script>
+</body>
+</html>
