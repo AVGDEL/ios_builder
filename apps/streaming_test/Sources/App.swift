@@ -34,7 +34,7 @@ struct Option: Codable {
 
 enum API {
     static func show(_ id: String, key: String) async throws -> Show {
-        var r = URLRequest(url: URL(string: "https://api.movieofthenight.com/v4/shows/\(id)?country=fr&series_granularity=episode")!)
+        var r = URLRequest(url: URL(string: "https://api.movieofthenight.com/v4/shows/\(id)?country=fr&series_granularity=episode&output_language=fr")!)
         r.setValue(key.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "X-API-Key")
         let (data, _) = try await URLSession.shared.data(for: r)
         return try JSONDecoder().decode(Show.self, from: data)
@@ -45,7 +45,8 @@ enum API {
         c.queryItems = [
             .init(name: "title", value: title),
             .init(name: "country", value: "fr"),
-            .init(name: "series_granularity", value: "episode")
+            .init(name: "series_granularity", value: "episode"),
+            .init(name: "output_language", value: "fr")
         ]
         var r = URLRequest(url: c.url!)
         r.setValue(key.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "X-API-Key")
@@ -115,6 +116,7 @@ let allServices = [("netflix", "Netflix"), ("prime", "Prime Video"), ("canalplus
 struct RootView: View {
     var body: some View {
         TabView {
+            CatalogueView().tabItem { Label("Catalogue", systemImage: "square.grid.2x2") }
             SearchView().tabItem { Label("Recherche", systemImage: "magnifyingglass") }
             ListsView().tabItem { Label("Listes", systemImage: "rectangle.stack") }
             PurchasesView().tabItem { Label("Achats", systemImage: "bag") }
@@ -330,6 +332,13 @@ struct DetailView: View {
         }
         .navigationTitle(show.title)
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            guard show.showType == "series", show.seasons?.isEmpty ?? true else { return }
+            if let s = try? await API.show(show.id, key: key) {
+                show = s
+                if store.lib.shows[s.id] != nil { store.lib.shows[s.id] = s }
+            }
+        }
         .refreshable {
             if let s = try? await API.show(show.id, key: key) {
                 show = s
