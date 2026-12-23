@@ -350,7 +350,7 @@ struct WatchRows: View {
         let rank = ["subscription": 0, "free": 1, "addon": 2, "rent": 3, "buy": 4]
         var seen = Set<String>()
         return options.sorted { rank[$0.type, default: 5] < rank[$1.type, default: 5] }
-            .filter { (all || store.lib.services.contains($0.service.id)) && seen.insert($0.service.id).inserted }
+            .filter { (all || store.lib.services.contains($0.service.id.hasPrefix("canal") ? "canalplus" : $0.service.id)) && seen.insert($0.service.id).inserted }
     }
 
     var body: some View {
