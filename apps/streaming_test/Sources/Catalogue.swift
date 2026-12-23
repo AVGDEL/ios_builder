@@ -145,7 +145,7 @@ struct CatalogueView: View {
                         Button("Réessayer") { Task { await model.more(active, key: key) } }
                     } else if model.page.hasMore {
                         // Charge la suite quand on arrive en bas
-                        ProgressView().padding().task(id: "\(active.id)-\(model.page.shows.count)") { await model.more(active, key: key) }
+                        ProgressView().padding().task(id: "\(active.id)-\(model.page.shows.count)") { let f = active; await Task { await model.more(f, key: key) }.value }
                     } else if model.page.shows.isEmpty {
                         Text("Aucun titre avec ces filtres.").foregroundStyle(.secondary).padding()
                     }
@@ -153,7 +153,7 @@ struct CatalogueView: View {
             }
             .navigationTitle("Catalogue")
             .refreshable { await model.start(active, key: key, force: true) }
-            .task(id: "\(active.id)-\(key)") { await model.start(active, key: key) }
+            .task(id: "\(active.id)-\(key)") { let f = active; await Task { await model.start(f, key: key) }.value }
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Menu {
