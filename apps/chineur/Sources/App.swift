@@ -22,14 +22,16 @@ struct WebView: UIViewRepresentable {
 }
 
 struct Recherche: View {
-    let store: Store
+    @ObservedObject var store: Store
     var body: some View {
         VStack(spacing: 0) {
             WebView(view: store.web)
+            if let s = store.statut { Text(s).font(.caption).padding(.top, 6) }
             HStack {
                 Button { store.web.goBack() } label: { Image(systemName: "chevron.left") }
                 Spacer()
-                Button("Analyser la page") { store.web.reload() }.buttonStyle(.borderedProminent)
+                Button("Analyser la page") { store.web.reload() }
+                Button("Analyser 3 pages") { store.analyserTrois() }.buttonStyle(.borderedProminent)
                 Spacer()
                 Button { store.ouvrir("https://www.leboncoin.fr/") } label: { Image(systemName: "house") }
             }.padding(10)

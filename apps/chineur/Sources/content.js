@@ -2,7 +2,7 @@
 const post = m => window.webkit.messageHandlers.chineur.postMessage(m);
 try {
   const list = JSON.parse(document.getElementById('__NEXT_DATA__').textContent).props.pageProps.searchData.ads || [];
-  post({ads: list.map(a => ({
+  post({page: location.href, ads: list.map(a => ({
     id: String(a.list_id), titre: a.subject, prix: a.price_cents ? a.price_cents / 100 : (a.price || [0])[0],
     url: a.url, date: a.first_publication_date, ville: (a.location || {}).city || '',
     image: (a.images || {}).thumb_url || '', vendeur: (a.owner || {}).user_id || '',
